@@ -26,6 +26,7 @@ Browser extension documentation is available at `client/chrome/README.md`.
 | `crates/pagemd-core` | `pagemd-core` | The rendering library: Markdown to self-contained HTML |
 | `crates/pagemd-parser` | `pagemd-parser` | Shared Markdown parsing and the `Renderer` trait |
 | `crates/pagemd-openapi` | `pagemd-openapi` | Display-only OpenAPI model shared by renderers |
+| `crates/pagemd-json` | `pagemd-json` | Large-JSON tree index shared by the HTML page and native view |
 | `crates/pagemd-gpui` | `pagemd-gpui` | Native GPUI renderer |
 | `client/cli` | `pagemd` | The `pagemd` command-line client (convert, `view`, `browser`) |
 | `client/chrome` | — | The Chrome extension (TypeScript + a wasm crate) |
@@ -215,6 +216,34 @@ are bounded to 2 MiB per document, 32 external reference documents and 8 MiB tot
 file readers stay within the configured folder and HTTPS reads omit credentials.
 The `pagemd-openapi` crate exposes the same serializable projection to web/WASM
 hosts; `render_html` and `render_openapi_document` render the shared model.
+
+## JSON tree viewer
+
+`pagemd -i data.json` writes `data.html`, a self-contained tree page for one JSON
+document; JSON must be the only input. The native view is
+`pagemd_gpui::JsonView` (`load_path` for files, `set_text` for editor contents).
+Both use the same single-pass index: values decode lazily from the original
+text, so a 150 MB export indexes in well under a second.
+
+Search starts as a button; it expands on click, ⌘F or `/`, and Esc clears and
+collapses it (an empty box also collapses when it loses focus).
+
+Containers with more than 100 children are grouped into nested ranges whose
+size grows by powers of ten, so every level shows at most 100 rows. Search
+matches keys and scalar values case-insensitively; a query starting with `$`
+resolves a path such as `$.orders[2]["first name"]`. The inspector opens by
+default and shows the selected value's type, size, depth, byte offset and a
+bounded pretty preview; its × closes it and the selected row's inspect button
+reopens it. Reloading keeps expanded, selected and root paths.
+
+Hosts with their own header row call `set_toolbar(false)`, place
+`JsonView::header(&view, cx)` (path and search) in that row and provide
+`expand_level`/`collapse_all` buttons. Icons such as `Hash`, `Scan` and
+`ChevronsDownUp` need the complete icon set (`gpui_kit::assets::AllAssets`).
+
+Render native screenshots headlessly with
+`cargo run -p pagemd-gpui --example json_capture -- data.json OUT_DIR`, or open
+a window with the `json_view` example.
 
 ### Document metadata
 

@@ -106,7 +106,7 @@ pub struct CliArgs {
         long = "input",
         value_name = "PATH",
         num_args = 1..,
-        help = "Markdown file(s) and/or directory(ies) to convert into one HTML document"
+        help = "Markdown file(s) and/or directory(ies) to convert into one HTML document, or one .json file to browse as a tree"
     )]
     pub inputs: Vec<PathBuf>,
 
@@ -177,6 +177,11 @@ fn run_view(args: &ViewArgs) -> Result<()> {
     let mut native_export_opts = convert_opts.clone();
     native_export_opts.client_mermaid = false;
 
+    if crate::convert::json_input(&args.convert)?.is_some() {
+        anyhow::bail!(
+            "Live preview is for Markdown. Write a JSON tree page with: pagemd -i data.json"
+        );
+    }
     let resolved = resolve_inputs(&convert_opts)?;
     preview::validate_inputs(&resolved.files)?;
 

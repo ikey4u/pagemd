@@ -6,6 +6,8 @@ pub use geometry::{text_index_at_point, text_range_bounds};
 mod openapi;
 pub use openapi::{render_openapi_document, OpenApiPlugin, OpenApiReader};
 mod html;
+mod json;
+pub use json::{model as json_model, JsonHeader, JsonView};
 mod model;
 mod paragraph;
 pub use paragraph::prepaint_link_tooltips;

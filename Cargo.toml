@@ -4,6 +4,7 @@ members = [
     "crates/pagemd-core",
     "crates/pagemd-parser",
     "crates/pagemd-openapi",
+    "crates/pagemd-json",
     "crates/pagemd-gpui",
     "client/cli",
     "bindings/shared",
@@ -17,6 +18,7 @@ default-members = [
     "crates/pagemd-core",
     "crates/pagemd-parser",
     "crates/pagemd-openapi",
+    "crates/pagemd-json",
     "client/cli",
 ]
 # The Chrome extension's wasm crate targets wasm32 and has its own lockfile.

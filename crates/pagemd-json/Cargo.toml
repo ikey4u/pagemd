@@ -1,0 +1,9 @@
+[package]
+name = "pagemd-json"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Indexed, display-only JSON trees shared by PageMD renderers"
+
+[dependencies]
+serde_json = "1"

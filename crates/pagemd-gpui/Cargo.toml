@@ -7,6 +7,7 @@ publish = false
 description = "PageMD's built-in native GPUI renderer"
 [dependencies]
 pagemd-openapi = { path = "../pagemd-openapi", features = ["io"] }
+pagemd-json = { path = "../pagemd-json" }
 url = "2"
 pagemd-parser = { path = "../pagemd-parser" }
 gpui-kit = "=0.9.0"

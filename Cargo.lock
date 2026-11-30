@@ -5467,6 +5467,7 @@ dependencies = [
  "notify",
  "notify-debouncer-mini",
  "pagemd-core",
+ "pagemd-json",
  "rayon",
  "regex",
  "reqwest",
@@ -5529,6 +5530,7 @@ dependencies = [
  "html-escape",
  "html5ever 0.27.0",
  "markup5ever_rcdom",
+ "pagemd-json",
  "pagemd-openapi",
  "pagemd-parser",
  "unicode-linebreak",
@@ -5540,6 +5542,13 @@ name = "pagemd-ios"
 version = "0.1.0"
 dependencies = [
  "pagemd-bindings",
+]
+
+[[package]]
+name = "pagemd-json"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]
