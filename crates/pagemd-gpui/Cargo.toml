@@ -10,10 +10,10 @@ pagemd-openapi = { path = "../pagemd-openapi", features = ["io"] }
 pagemd-json = { path = "../pagemd-json" }
 url = "2"
 pagemd-parser = { path = "../pagemd-parser" }
-gpui-kit = "=0.9.0"
+gpui-kit = "=0.12.0"
 html-escape = "0.2"
 html5ever = "0.27"
 markup5ever_rcdom = "0.3"
 unicode-linebreak = "0.1"
 [dev-dependencies]
-gpui-kit = { version = "=0.9.0", features = ["test-support"] }
+gpui-kit = { version = "=0.12.0", features = ["test-support"] }

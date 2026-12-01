@@ -16,6 +16,8 @@ use gpui_kit::{
     component::{
         ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex,
         input::{Input, InputEvent, InputState},
+        menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
+        scroll::{Scrollbar, ScrollbarAxis},
         tooltip::Tooltip,
         v_flex,
     },
@@ -30,6 +32,20 @@ const MATCH_LIMIT: usize = 100_000;
 const PREVIEW_LINES: usize = 400;
 const SUMMARY_CHARS: usize = 72;
 const INSPECTOR_WIDTH: f32 = 320.;
+const INSPECTOR_MIN: f32 = 220.;
+/// The width of an overlay scrollbar, kept clear at the end of scrolled rows.
+const SCROLLBAR_ROOM: f32 = 16.;
+/// The preview's least height when a short inspector squeezes its facts.
+const PREVIEW_MIN: f32 = 96.;
+/// Room kept for the tree when the inspector is widened.
+const TREE_MIN: f32 = 240.;
+
+/// An inspector resize in progress: the pointer and width where it began.
+#[derive(Clone, Copy)]
+struct Resize {
+    x: f32,
+    width: f32,
+}
 
 enum Source {
     Path(PathBuf),
@@ -77,9 +93,15 @@ pub struct JsonView {
     search_open: bool,
     header: Option<Entity<JsonHeader>>,
     inspector: bool,
+    inspector_width: f32,
+    resizing: Option<Resize>,
+    /// The width shared by the tree and the inspector, from the last paint.
+    body_width: f32,
     search_input: Entity<InputState>,
     search: Search,
     scroll: UniformListScrollHandle,
+    preview_scroll: ScrollHandle,
+    facts_scroll: ScrollHandle,
     generation: u64,
     source_key: Option<u64>,
     restore: Option<Restore>,
@@ -127,9 +149,14 @@ impl JsonView {
             search_open: false,
             header: None,
             inspector: true,
+            inspector_width: INSPECTOR_WIDTH,
+            resizing: None,
+            body_width: 0.,
             search_input,
             search: Search::default(),
             scroll: UniformListScrollHandle::new(),
+            preview_scroll: ScrollHandle::new(),
+            facts_scroll: ScrollHandle::new(),
             generation: 0,
             source_key: None,
             restore: None,
@@ -196,6 +223,7 @@ impl JsonView {
 
     pub fn set_inspector(&mut self, open: bool, cx: &mut Context<Self>) {
         self.inspector = open;
+        self.resizing = None;
         cx.notify();
     }
 
@@ -798,7 +826,7 @@ impl JsonView {
             .w_full()
             .min_w_0()
             .pl(px(8.))
-            .pr(px(6.))
+            .pr(px(SCROLLBAR_ROOM))
             .items_center()
             .whitespace_nowrap()
             .when(selected, |this| this.bg(palette.accent.opacity(0.12)))
@@ -964,45 +992,12 @@ impl JsonView {
                 );
             }
             if selected {
-                let path = document.path(id);
-                let value_document = document.clone();
                 line = line.child(
                     h_flex()
                         .ml_auto()
                         .pl(px(12.))
                         .gap(px(1.))
                         .flex_none()
-                        .child(
-                            icon_button(
-                                "json-copy-path",
-                                Lucide::Hash,
-                                "Copy path",
-                                true,
-                                false,
-                                cx,
-                            )
-                            .on_click(
-                                move |_, _, cx| Self::copy(path.clone(), cx),
-                            ),
-                        )
-                        .child(
-                            icon_button(
-                                "json-copy-value",
-                                Lucide::Copy,
-                                "Copy value",
-                                true,
-                                false,
-                                cx,
-                            )
-                            .on_click(
-                                move |_, _, cx| {
-                                    Self::copy(
-                                        value_document.raw(id).to_owned(),
-                                        cx,
-                                    )
-                                },
-                            ),
-                        )
                         .when(!self.inspector, |this| {
                             this.child(
                                 icon_button(
@@ -1013,6 +1008,7 @@ impl JsonView {
                                     false,
                                     cx,
                                 )
+                                .test_support()
                                 .on_click(
                                     cx.listener(|this, _, _, cx| {
                                         this.set_inspector(true, cx)
@@ -1032,6 +1028,7 @@ impl JsonView {
                                         false,
                                         cx,
                                     )
+                                    .test_support()
                                     .on_click(cx.listener(
                                         move |this, _, _, cx| {
                                             this.open_as_root(id, cx)
@@ -1043,7 +1040,66 @@ impl JsonView {
                 );
             }
         }
-        line.into_any_element()
+        match entry {
+            Entry::Node(id) => {
+                let document = document.clone();
+                line.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, _, window, cx| {
+                        window.focus(&this.focus, cx);
+                        this.select(entry, false, cx);
+                    }),
+                )
+                .context_menu(move |menu, _, _| {
+                    Self::copy_menu(menu, &document, id, true)
+                })
+                .into_any_element()
+            }
+            Entry::Range { .. } => line.into_any_element(),
+        }
+    }
+
+    /// The inspector width that leaves the tree its minimum room.
+    fn shown_inspector_width(&self) -> f32 {
+        let room = if self.body_width > 0. {
+            self.body_width - TREE_MIN
+        } else {
+            f32::INFINITY
+        };
+        self.inspector_width.min(room).max(INSPECTOR_MIN)
+    }
+
+    fn resize_inspector(&mut self, x: f32, cx: &mut Context<Self>) {
+        let Some(resize) = self.resizing else {
+            return;
+        };
+        self.inspector_width = (resize.width + resize.x - x).max(INSPECTOR_MIN);
+        self.inspector_width = self.shown_inspector_width();
+        cx.notify();
+    }
+
+    fn copy_menu(
+        menu: PopupMenu,
+        document: &Arc<Document>,
+        id: NodeId,
+        with_path: bool,
+    ) -> PopupMenu {
+        let path = document.path(id);
+        let value = document.clone();
+        menu.when(with_path, |menu| {
+            menu.item(
+                PopupMenuItem::new("Copy path")
+                    .icon(Icon::new(Lucide::Hash))
+                    .on_click(move |_, _, cx| Self::copy(path.clone(), cx)),
+            )
+        })
+        .item(
+            PopupMenuItem::new("Copy value")
+                .icon(Icon::new(Lucide::Copy))
+                .on_click(move |_, _, cx| {
+                    Self::copy(value.raw(id).to_owned(), cx)
+                }),
+        )
     }
 
     /// A search button that expands into the search box.
@@ -1329,9 +1385,11 @@ impl JsonView {
         };
         let document = ready.document.clone();
         let selected = ready.selected;
+        let mut reset = false;
         let preview = match &ready.preview {
             Some((entry, text)) if *entry == selected => text.clone(),
             _ => {
+                reset = true;
                 let text: SharedString = match selected {
                     Entry::Node(id) => {
                         pagemd_json::pretty(&document, id, PREVIEW_LINES)
@@ -1344,9 +1402,13 @@ impl JsonView {
                 text
             }
         };
+        if reset {
+            self.preview_scroll.set_offset(Point::default());
+            self.facts_scroll.set_offset(Point::default());
+        }
         let theme = cx.theme();
         let mut facts: Vec<(&'static str, String, Option<Hsla>)> = vec![];
-        let (path, copy) = match selected {
+        match selected {
             Entry::Node(id) => {
                 let kind = document.kind(id);
                 let palette = palette(cx);
@@ -1392,8 +1454,6 @@ impl JsonView {
                     pagemd_json::count(start as usize),
                     None,
                 ));
-                let path = document.path(id);
-                (path.clone(), Some(path))
             }
             Entry::Range { parent, start, end } => {
                 facts.push((
@@ -1406,17 +1466,94 @@ impl JsonView {
                     pagemd_json::count(document.len(parent)),
                     None,
                 ));
-                (
-                    format!("{}[{start} … {}]", document.path(parent), end - 1),
-                    None,
-                )
             }
-        };
+        }
         let raw = match selected {
             Entry::Node(id) => Some(id),
             Entry::Range { .. } => None,
         };
+        let close = icon_button(
+            "json-inspector-close",
+            Lucide::X,
+            "Close inspector",
+            true,
+            false,
+            cx,
+        )
+        .on_click(cx.listener(|this, _, _, cx| this.set_inspector(false, cx)))
+        .test_support();
+        let root = self.ready().map(|ready| ready.outline.root());
+        let mut bar = h_flex()
+            .id("json-inspector-bar")
+            .test_support()
+            .flex_none()
+            .h(px(32.))
+            .px(px(8.))
+            .gap(px(1.))
+            .items_center()
+            .border_b_1()
+            .border_color(theme.border);
+        if let Some(id) = raw {
+            let path = document.path(id);
+            let value = document.clone();
+            bar = bar
+                .child(
+                    icon_button(
+                        "json-inspector-copy-path",
+                        Lucide::Hash,
+                        "Copy path",
+                        true,
+                        false,
+                        cx,
+                    )
+                    .test_support()
+                    .on_click(move |_, _, cx| Self::copy(path.clone(), cx)),
+                )
+                .child(
+                    icon_button(
+                        "json-inspector-copy-value",
+                        Lucide::Copy,
+                        "Copy value",
+                        true,
+                        false,
+                        cx,
+                    )
+                    .test_support()
+                    .on_click(move |_, _, cx| {
+                        Self::copy(value.raw(id).to_owned(), cx)
+                    }),
+                )
+                .when(
+                    document.kind(id).is_container() && root != Some(id),
+                    |bar| {
+                        bar.child(
+                            icon_button(
+                                "json-inspector-open-root",
+                                Lucide::Scan,
+                                "Open as root",
+                                true,
+                                false,
+                                cx,
+                            )
+                            .test_support()
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| this.open_as_root(id, cx),
+                            )),
+                        )
+                    },
+                );
+        }
+        let bar = bar.child(div().flex_1()).child(close);
+        // Shrinks and scrolls on its own when a short inspector runs out of
+        // room, so the preview keeps its least height.
         let mut grid = v_flex()
+            .id("json-facts")
+            .test_support()
+            .relative()
+            .flex_shrink(1.)
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.facts_scroll)
             .px(px(14.))
             .py(px(12.))
             .gap(px(6.))
@@ -1444,107 +1581,94 @@ impl JsonView {
                     ),
             );
         }
+        let line = theme.primary.opacity(0.6);
+        let active = self.resizing.is_some();
+        let handle = div()
+            .id("json-inspector-resize")
+            .test_support()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(px(-4.))
+            .w(px(7.))
+            .flex()
+            .justify_center()
+            .cursor_col_resize()
+            .child(
+                div()
+                    .w(px(2.))
+                    .h_full()
+                    .when(active, |this| this.bg(line))
+                    .hover(move |style| style.bg(line)),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.resizing = Some(Resize {
+                        x: f32::from(event.position.x),
+                        width: this.inspector_width,
+                    });
+                    cx.notify();
+                }),
+            )
+            .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                if event.click_count() == 2 {
+                    this.resizing = None;
+                    this.inspector_width = INSPECTOR_WIDTH;
+                    cx.notify();
+                }
+            }));
         v_flex()
             .id("json-inspector")
             .test_support()
-            .w(px(INSPECTOR_WIDTH))
+            .relative()
+            .w(px(self.shown_inspector_width()))
             .flex_none()
             .h_full()
             .min_h_0()
             .border_l_1()
             .border_color(theme.border)
+            .child(bar)
             .child(
-                h_flex()
-                    .px(px(14.))
-                    .pr(px(8.))
-                    .py(px(8.))
-                    .gap(px(4.))
-                    .items_start()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .child(
-                        div()
-                            .id("json-inspector-path")
-                            .test_support()
-                            .flex_1()
-                            .min_w_0()
-                            .whitespace_normal()
-                            .font_family(theme.mono_font_family.clone())
-                            .text_size(px(12.))
-                            .child(path),
-                    )
-                    .when_some(copy, |this, path| {
-                        this.child(
-                            icon_button(
-                                "json-inspector-copy-path",
-                                Lucide::Hash,
-                                "Copy path",
-                                true,
-                                false,
-                                cx,
-                            )
-                            .on_click(
-                                move |_, _, cx| Self::copy(path.clone(), cx),
-                            ),
-                        )
-                    })
-                    .child(
-                        icon_button(
-                            "json-inspector-close",
-                            Lucide::X,
-                            "Close inspector",
-                            true,
-                            false,
-                            cx,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.set_inspector(false, cx)
-                        }))
-                        .test_support(),
+                grid.child(
+                    div().absolute().size_0().child(
+                        Scrollbar::new(&self.facts_scroll)
+                            .id("json-facts-scrollbar")
+                            .axis(ScrollbarAxis::Vertical),
                     ),
+                ),
             )
-            .child(grid)
             .when_some(raw, |this, id| {
                 this.child(
                     div()
-                        .relative()
+                        .id("json-preview")
+                        .test_support()
                         .flex_1()
-                        .min_h_0()
+                        .min_h(px(PREVIEW_MIN))
+                        .overflow_scroll()
+                        .relative()
+                        .track_scroll(&self.preview_scroll)
+                        .px(px(14.))
+                        .py(px(12.))
+                        .font_family(theme.mono_font_family.clone())
+                        .text_size(px(12.))
+                        .whitespace_nowrap()
+                        .child(preview)
+                        // At the content origin; see the bar's viewport bounds.
                         .child(
-                            div()
-                                .id("json-preview")
-                                .test_support()
-                                .size_full()
-                                .overflow_scroll()
-                                .px(px(14.))
-                                .py(px(12.))
-                                .font_family(theme.mono_font_family.clone())
-                                .text_size(px(12.))
-                                .whitespace_nowrap()
-                                .child(preview),
-                        )
-                        .child(
-                            div().absolute().top(px(6.)).right(px(8.)).child(
-                                icon_button(
-                                    "json-inspector-copy-value",
-                                    Lucide::Copy,
-                                    "Copy value",
-                                    true,
-                                    false,
-                                    cx,
-                                )
-                                .on_click(
-                                    move |_, _, cx| {
-                                        Self::copy(
-                                            document.raw(id).to_owned(),
-                                            cx,
-                                        )
-                                    },
-                                ),
+                            div().absolute().size_0().child(
+                                Scrollbar::new(&self.preview_scroll)
+                                    .id("json-preview-scrollbar")
+                                    .axis(ScrollbarAxis::Both),
                             ),
-                        ),
+                        )
+                        .context_menu(move |menu, _, _| {
+                            Self::copy_menu(menu, &document, id, false)
+                        }),
                 )
             })
+            .child(handle)
             .into_any_element()
     }
 
@@ -1699,6 +1823,29 @@ impl Render for JsonView {
             .bg(theme.background)
             .text_color(theme.foreground)
             .text_size(px(13.))
+            .when(self.resizing.is_some(), |this| {
+                this.cursor_col_resize()
+                    .on_mouse_move(cx.listener(
+                        |this, event: &MouseMoveEvent, _, cx| {
+                            if event.pressed_button == Some(MouseButton::Left) {
+                                this.resize_inspector(
+                                    f32::from(event.position.x),
+                                    cx,
+                                );
+                            } else {
+                                this.resizing = None;
+                                cx.notify();
+                            }
+                        },
+                    ))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.resizing = None;
+                            cx.notify();
+                        }),
+                    )
+            })
             .children(toolbar);
         match &self.phase {
             Phase::Empty => root.into_any_element(),
@@ -1759,22 +1906,42 @@ impl Render for JsonView {
                 )
                 .track_scroll(&self.scroll)
                 .size_full();
+                let view = cx.entity().downgrade();
+                let measure = canvas(
+                    move |bounds, _, cx| {
+                        let width = f32::from(bounds.size.width);
+                        _ = view.update(cx, |this, cx| {
+                            if this.body_width != width {
+                                this.body_width = width;
+                                cx.notify();
+                            }
+                        });
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full();
                 root.child(
                     h_flex()
+                        .relative()
                         .flex_1()
                         .min_h_0()
                         .items_start()
+                        .child(measure)
                         .child(
                             div()
                                 .id("json-tree")
                                 .test_support()
+                                .relative()
                                 .flex_1()
                                 .min_w_0()
                                 .h_full()
+                                .overflow_hidden()
                                 .py(px(4.))
                                 .font_family(mono)
                                 .text_size(px(12.5))
-                                .child(list),
+                                .child(list)
+                                .child(Scrollbar::vertical(&self.scroll)),
                         )
                         .children(inspector),
                 )

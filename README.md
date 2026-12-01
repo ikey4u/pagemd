@@ -234,7 +234,13 @@ matches keys and scalar values case-insensitively; a query starting with `$`
 resolves a path such as `$.orders[2]["first name"]`. The inspector opens by
 default and shows the selected value's type, size, depth, byte offset and a
 bounded pretty preview; its × closes it and the selected row's inspect button
-reopens it. Reloading keeps expanded, selected and root paths.
+reopens it. Drag its left edge to resize it (double-click restores the
+default width). Its toolbar copies the path or value, opens a container as
+the root, and closes it; rows and the preview have the same copies in their
+right-click menu. In a short window the facts scroll on their own and the
+preview keeps a minimum height; both start at the top for each selection.
+Reloading keeps expanded, selected
+and root paths.
 
 Hosts with their own header row call `set_toolbar(false)`, place
 `JsonView::header(&view, cx)` (path and search) in that row and provide

@@ -172,12 +172,6 @@ impl NativeParagraph {
         (element, layout)
     }
 }
-impl IntoElement for NativeParagraph {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
 pub(crate) struct ObjectLayout {
     element: Option<AnyElement>,
     range: Range<usize>,
@@ -592,12 +586,6 @@ struct NativeTextLeaf {
     links: Vec<(Range<usize>, SharedString)>,
     callback: Option<LinkClick>,
     down: Rc<RefCell<Option<MouseDownEvent>>>,
-}
-impl IntoElement for NativeTextLeaf {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
 }
 impl Element for NativeTextLeaf {
     type RequestLayoutState = ();

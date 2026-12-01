@@ -259,12 +259,6 @@ impl MarkdownView {
         }
     }
 }
-impl IntoElement for MarkdownView {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
 pub struct ViewLayout {
     element: AnyElement,
     state: Entity<MarkdownViewState>,
@@ -1008,12 +1002,6 @@ struct AtomicBlock {
     element: AnyElement,
     range: Range<usize>,
     frame: Rc<std::cell::RefCell<crate::state::Frame>>,
-}
-impl IntoElement for AtomicBlock {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
 }
 impl Element for AtomicBlock {
     type RequestLayoutState = ();
