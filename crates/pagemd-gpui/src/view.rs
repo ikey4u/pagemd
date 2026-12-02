@@ -880,6 +880,7 @@ impl Blocks {
                 }
                 // Text alignment, and where children sit in a row.
                 d = match style.align {
+                    Some(Align::Start) => d.text_left(),
                     Some(Align::Center) => {
                         d.text_center().when(!style.row, |d| d.items_center())
                     }

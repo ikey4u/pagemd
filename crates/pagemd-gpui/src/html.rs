@@ -100,20 +100,7 @@ fn convert(handle: &Handle) -> Vec<Node> {
                 })
             };
             let node = match name {
-                // A paragraph with its own alignment or look is a box around it.
-                "p" if attr("align").is_some() || attr("style").is_some() => {
-                    block(
-                        vec![Node::Paragraph(Paragraph {
-                            children: content,
-                            position: None,
-                        })],
-                        kept(&["style", "align"]),
-                    )
-                }
-                "p" => Node::Paragraph(Paragraph {
-                    children: content,
-                    position: None,
-                }),
+                "p" => paragraph(content),
                 "strong" | "b" => Node::Strong(Strong {
                     children: content,
                     position: None,
@@ -273,6 +260,12 @@ fn convert(handle: &Handle) -> Vec<Node> {
                 "thead" | "tbody" | "tfoot" => return content,
                 _ => return std::mem::take(&mut content),
             };
+            if matches!(node, Node::Paragraph(_) | Node::Heading(_)) {
+                let attributes = kept(&["style", "align"]);
+                if !attributes.is_empty() {
+                    return vec![block(vec![node], attributes)];
+                }
+            }
             vec![node]
         }
         _ => children(handle),
@@ -380,9 +373,34 @@ fn text(handle: &Handle) -> String {
         _ => handle.children.borrow().iter().map(text).collect(),
     }
 }
+fn collapsible_space(node: &Node) -> bool {
+    matches!(node, Node::Text(t) if t.value.bytes().all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n' | 0x0c)))
+}
+
+// Indentation at paragraph edges is invisible. Spaces between inline
+// elements, non-breaking spaces and explicit breaks remain content.
+fn paragraph(mut children: Vec<Node>) -> Node {
+    while children.last().is_some_and(collapsible_space) {
+        children.pop();
+    }
+    let leading = children.iter().take_while(|n| collapsible_space(n)).count();
+    children.drain(..leading);
+    Node::Paragraph(Paragraph {
+        children,
+        position: None,
+    })
+}
+
 pub(crate) fn ensure_blocks(nodes: Vec<Node>) -> Vec<Node> {
     let mut result = vec![];
     let mut inline = vec![];
+    let flush = |inline: &mut Vec<Node>, result: &mut Vec<Node>| {
+        if inline.iter().any(|n| !collapsible_space(n)) {
+            result.push(paragraph(std::mem::take(inline)));
+        } else {
+            inline.clear();
+        }
+    };
     for node in nodes {
         if matches!(
             node,
@@ -395,33 +413,58 @@ pub(crate) fn ensure_blocks(nodes: Vec<Node>) -> Vec<Node> {
                 | Node::ThematicBreak(_)
                 | Node::MdxJsxFlowElement(_)
         ) {
-            if !inline.is_empty() {
-                result.push(Node::Paragraph(Paragraph {
-                    children: std::mem::take(&mut inline),
-                    position: None,
-                }));
-            }
+            flush(&mut inline, &mut result);
             result.push(node);
         } else {
             inline.push(node);
         }
     }
-    if !inline.is_empty()
-        && inline.iter().any(|n| {
-            !n.to_string().trim().is_empty() || matches!(n, Node::Image(_))
-        })
-    {
-        result.push(Node::Paragraph(Paragraph {
-            children: inline,
-            position: None,
-        }));
-    }
+    flush(&mut inline, &mut result);
     result
 }
 
 #[cfg(test)]
 mod shared_set_tests {
     use super::*;
+
+    #[test]
+    fn html_flow_keeps_heading_styles_and_discards_only_collapsible_gaps() {
+        let blocks = ensure_blocks(nodes(concat!(
+            "<p align='center'>\n <img src='logo.png' width='104'>\n</p>\n",
+            "<h1 align='center' style='color:red'>Sloud</h1>\n",
+            "<h2>Plain</h2>\n",
+            "<strong>x</strong> <em>y</em><br><p>end</p>&nbsp;"
+        )));
+        assert_eq!(blocks.len(), 6);
+        let Node::MdxJsxFlowElement(p) = &blocks[0] else {
+            panic!()
+        };
+        let [Node::Paragraph(p)] = p.children.as_slice() else {
+            panic!()
+        };
+        assert!(
+            matches!(p.children.as_slice(), [Node::Image(i)] if i.width.as_deref() == Some("104"))
+        );
+        let Node::MdxJsxFlowElement(h) = &blocks[1] else {
+            panic!()
+        };
+        assert_eq!(
+            attribute(&h.attributes, "align").as_deref(),
+            Some("center")
+        );
+        assert!(attribute(&h.attributes, "style").is_some());
+        assert!(
+            matches!(h.children.as_slice(), [Node::Heading(h)] if h.depth == 1)
+        );
+        assert!(matches!(&blocks[2], Node::Heading(h) if h.depth == 2));
+        let Node::Paragraph(p) = &blocks[3] else {
+            panic!()
+        };
+        assert!(
+            matches!(p.children.as_slice(), [Node::Strong(_), Node::Text(t), Node::Emphasis(_), Node::Break(_)] if t.value == " ")
+        );
+        assert_eq!(blocks[5].to_string(), "\u{a0}");
+    }
 
     #[test]
     fn the_shared_set_converts_as_the_html_renderer_shows_it() {
