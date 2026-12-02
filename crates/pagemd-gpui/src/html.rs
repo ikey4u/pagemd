@@ -377,6 +377,17 @@ fn collapsible_space(node: &Node) -> bool {
     matches!(node, Node::Text(t) if t.value.bytes().all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n' | 0x0c)))
 }
 
+fn has_inline_content(node: &Node) -> bool {
+    match node {
+        Node::Text(_) => !collapsible_space(node),
+        Node::Break(_) | Node::Image(_) => true,
+        _ => match node.children() {
+            Some(children) => children.iter().any(has_inline_content),
+            None => !node.to_string().is_empty(),
+        },
+    }
+}
+
 // Indentation at paragraph edges is invisible. Spaces between inline
 // elements, non-breaking spaces and explicit breaks remain content.
 fn paragraph(mut children: Vec<Node>) -> Node {
@@ -395,7 +406,7 @@ pub(crate) fn ensure_blocks(nodes: Vec<Node>) -> Vec<Node> {
     let mut result = vec![];
     let mut inline = vec![];
     let flush = |inline: &mut Vec<Node>, result: &mut Vec<Node>| {
-        if inline.iter().any(|n| !collapsible_space(n)) {
+        if inline.iter().any(has_inline_content) {
             result.push(paragraph(std::mem::take(inline)));
         } else {
             inline.clear();
@@ -464,6 +475,16 @@ mod shared_set_tests {
             matches!(p.children.as_slice(), [Node::Strong(_), Node::Text(t), Node::Emphasis(_), Node::Break(_)] if t.value == " ")
         );
         assert_eq!(blocks[5].to_string(), "\u{a0}");
+    }
+
+    #[test]
+    fn empty_inline_wrappers_do_not_create_paragraphs() {
+        let blocks = ensure_blocks(nodes(
+            "<span></span>\n<p>body</p><span><em> </em></span>",
+        ));
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].to_string(), "body");
+        assert_eq!(ensure_blocks(nodes("<a href='#'><img src='x'></a>")).len(), 1);
     }
 
     #[test]

@@ -22,6 +22,19 @@ fn native_raw_html_and_soft_breaks_keep_readable_text(cx: &mut TestAppContext) {
     }
 }
 #[gpui_kit::test]
+fn inline_html_in_list_items_keeps_visible_text_offsets(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let source = "8. <span>Alpha Beta</span>\n1. Gamma";
+    let state = cx.update(|cx| render(source, cx));
+    cx.update(|cx| {
+        let text = state.read(cx).rendered_text();
+        assert_eq!(text.as_str(), "Alpha Beta\nGamma\n");
+        let start = source.find("Alpha").unwrap();
+        assert_eq!(text.range_for_source(start..start + 5), Some(0..5));
+    });
+}
+
+#[gpui_kit::test]
 fn native_blockquote_soft_breaks_preserve_lines_and_source(
     cx: &mut TestAppContext,
 ) {
