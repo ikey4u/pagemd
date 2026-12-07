@@ -105,3 +105,44 @@ fn written_conventions() {
         "{html}"
     );
 }
+
+#[test]
+fn html_img_percentage_widths_and_custom_schemes_survive_embedded_export() {
+    let dir = std::env::temp_dir().join(format!(
+        "pagemd-writing-img-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let local_svg = dir.join("diagram.svg");
+    std::fs::write(
+        &local_svg,
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"12\" height=\"12\"></svg>",
+    )
+    .unwrap();
+    let asset_url = format!(
+        "asset://localhost/{}",
+        local_svg.to_string_lossy().trim_start_matches('/')
+    );
+    let source = format!(
+        "<p align=\"center\"><img src=\"{asset_url}\" width=\"48%\" alt=\"A\"> <img src=\"lirra-media://cover.webp\" width=\"48%\" alt=\"B\"></p>\n"
+    );
+    let options = RenderOptions {
+        html: HtmlExportOptions::embedded(),
+        raw_html: RawHtml::Safe,
+        resources: Resources::Embed,
+        base_dir: dir.clone(),
+        ..Default::default()
+    };
+    let full = render_to_html(&source, &options).expect("renders");
+    assert!(full.contains("html[data-theme=\"sepia\"]"), "{full}");
+    assert!(full.contains("data:image/svg+xml;base64,"), "{full}");
+    assert!(
+        full.contains("style=\"width:48%\"")
+            && full.contains("src=\"lirra-media://cover.webp\""),
+        "{full}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}

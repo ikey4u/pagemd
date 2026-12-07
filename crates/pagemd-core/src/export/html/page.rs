@@ -488,6 +488,7 @@ pub fn build_html_with_nav(
     let theme_attr = match opts.theme {
         ThemeMode::Light => " data-theme=\"light\"",
         ThemeMode::Dark => " data-theme=\"dark\"",
+        ThemeMode::Sepia => " data-theme=\"sepia\"",
         ThemeMode::Persist | ThemeMode::Host => "",
     };
 
@@ -497,7 +498,7 @@ pub fn build_html_with_nav(
 (function () {
   try {
     var theme = localStorage.getItem("pagemd.workspace.v1.theme");
-    if (theme === "dark" || theme === "light") {
+    if (theme === "dark" || theme === "light" || theme === "sepia") {
       document.documentElement.setAttribute("data-theme", theme);
     }
   } catch (_) {}
@@ -584,6 +585,7 @@ pub enum ThemeMode {
     Persist,
     Light,
     Dark,
+    Sepia,
     /// Host sets `data-theme` (no bootstrap script).
     Host,
 }

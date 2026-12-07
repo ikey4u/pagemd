@@ -662,12 +662,19 @@ fn dark_theme_only_swaps_the_theme_toggle_label() {
 fn headings_do_not_render_as_section_dividers() {
     let css = pagemd_core::export::html::styles::CSS;
 
-    assert!(css.contains("h1 { font-size: 2.25rem; margin-top: 0; }"));
-    assert!(css.contains("h2 { font-size: 1.5rem; }"));
-    assert!(
-        !css.contains("h1 { font-size: 2.25rem; margin-top: 0; border-bottom:")
-    );
-    assert!(!css.contains("h2 { font-size: 1.5rem; border-bottom:"));
+    let h1_block = css
+        .split("\nh1 {")
+        .nth(1)
+        .and_then(|rest| rest.split('}').next())
+        .expect("h1 rule");
+    let h2_block = css
+        .split("\nh2 {")
+        .nth(1)
+        .and_then(|rest| rest.split('}').next())
+        .expect("h2 rule");
+    assert!(h1_block.contains("margin-top: 0;"), "{h1_block}");
+    assert!(!h1_block.contains("border-bottom:"), "{h1_block}");
+    assert!(!h2_block.contains("border-bottom:"), "{h2_block}");
 }
 
 #[test]

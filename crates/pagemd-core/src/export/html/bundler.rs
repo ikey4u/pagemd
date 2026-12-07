@@ -6,6 +6,7 @@ use std::{
 
 use anyhow::{bail, Context, Result};
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+use pagemd_parser::html::{decode_entities, safe_url};
 use regex::Captures;
 use reqwest::{blocking::Client, header::CONTENT_TYPE};
 
@@ -17,14 +18,22 @@ fn http_client() -> &'static Client {
     static CLIENT: OnceLock<Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
         Client::builder()
-            .timeout(Duration::from_secs(30))
-            .user_agent("pagemd/0.1")
+            .connect_timeout(Duration::from_secs(6))
+            .timeout(Duration::from_secs(15))
+            .user_agent("Mozilla/5.0 (compatible; PageMD/0.10)")
             .build()
             .expect("failed to build HTTP client")
     })
 }
+
 fn is_remote_resource(src: &str) -> bool {
-    src.starts_with("http://") || src.starts_with("https://")
+    let lower = src.to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://")
+}
+
+fn is_passthrough_browser_scheme(src: &str) -> bool {
+    let lower = src.trim().to_ascii_lowercase();
+    lower.starts_with("lirra-media:") || lower.starts_with("blob:")
 }
 
 fn is_already_embedded_or_non_fetchable(src: &str) -> bool {
@@ -36,6 +45,64 @@ fn is_already_embedded_or_non_fetchable(src: &str) -> bool {
         || lower.starts_with("tel:")
         || lower.starts_with("javascript:")
         || lower.starts_with("about:")
+        || is_passthrough_browser_scheme(&lower)
+}
+
+fn can_fallback_to_browser_url(src: &str) -> bool {
+    let trimmed = src.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    (lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("asset:")
+        || lower.starts_with("lirra-media:")
+        || lower.starts_with("blob:"))
+        && safe_url(trimmed, true)
+}
+
+fn percent_decode(input: &str) -> String {
+    if !input.contains('%') {
+        return input.to_string();
+    }
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hi = (bytes[i + 1] as char).to_digit(16);
+            let lo = (bytes[i + 2] as char).to_digit(16);
+            if let (Some(h), Some(l)) = (hi, lo) {
+                out.push(((h << 4) | l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| input.to_string())
+}
+
+fn scheme_local_path(src: &str) -> Option<PathBuf> {
+    let clean = src.split(['?', '#']).next().unwrap_or(src);
+    let raw_path = clean
+        .strip_prefix("asset://localhost/")
+        .or_else(|| clean.strip_prefix("asset:///"))
+        .or_else(|| clean.strip_prefix("file://localhost/"))
+        .or_else(|| clean.strip_prefix("file:///"))?;
+    let decoded = percent_decode(raw_path);
+    if decoded.is_empty() {
+        return None;
+    }
+    if decoded.starts_with('/')
+        || (decoded.len() >= 2 && decoded.as_bytes()[1] == b':')
+    {
+        Some(PathBuf::from(decoded))
+    } else {
+        Some(PathBuf::from(format!("/{decoded}")))
+    }
 }
 
 fn extension_from_reference(src: &str) -> &str {
@@ -75,15 +142,29 @@ pub fn fetch_remote_resource(url: &str) -> Result<(Vec<u8>, String)> {
 }
 
 fn local_resource_path(src: &str, base_dir: &Path) -> PathBuf {
-    if src.starts_with('/') {
-        PathBuf::from(src)
+    if let Some(scheme_path) = scheme_local_path(src) {
+        return scheme_path;
+    }
+    let clean = src.split(['?', '#']).next().unwrap_or(src);
+    let direct = if clean.starts_with('/') {
+        PathBuf::from(clean)
     } else {
-        base_dir.join(src)
+        base_dir.join(clean)
+    };
+    if direct.exists() || !clean.contains('%') {
+        return direct;
+    }
+    let decoded = percent_decode(clean);
+    if decoded.starts_with('/') {
+        PathBuf::from(decoded)
+    } else {
+        base_dir.join(decoded)
     }
 }
 
 fn resource_to_data_uri(src: &str, base_dir: &Path) -> Result<String> {
-    let src = src.trim();
+    let decoded = decode_entities(src.trim());
+    let src = decoded.trim();
     if is_already_embedded_or_non_fetchable(src) {
         return Ok(src.to_string());
     }
@@ -113,20 +194,32 @@ fn embedded_resource_error_data_uri(src: &str) -> String {
 }
 
 pub fn image_to_data_uri(src: &str, base_dir: &Path) -> String {
-    match resource_to_data_uri(src, base_dir) {
+    let decoded = decode_entities(src.trim());
+    match resource_to_data_uri(&decoded, base_dir) {
         Ok(value) => value,
-        Err(_) => embedded_resource_error_data_uri(src),
+        Err(_) if can_fallback_to_browser_url(&decoded) => decoded,
+        Err(_) => embedded_resource_error_data_uri(&decoded),
     }
 }
 
 fn mime_from_ext(ext: &str) -> &'static str {
     match ext.to_lowercase().as_str() {
         "png" => "image/png",
+        "apng" => "image/apng",
         "jpg" | "jpeg" => "image/jpeg",
         "gif" => "image/gif",
         "webp" => "image/webp",
+        "avif" => "image/avif",
+        "bmp" => "image/bmp",
         "svg" => "image/svg+xml",
         "ico" => "image/x-icon",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "mov" => "video/quicktime",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "ogg" => "audio/ogg",
+        "m4a" => "audio/mp4",
         "css" => "text/css",
         "js" | "mjs" => "text/javascript",
         "json" => "application/json",
@@ -141,13 +234,35 @@ fn mime_from_ext(ext: &str) -> &'static str {
 }
 
 fn inline_resource_for_attr(src: &str, base_dir: &Path) -> String {
-    match resource_to_data_uri(src, base_dir) {
+    let decoded = decode_entities(src.trim());
+    match resource_to_data_uri(&decoded, base_dir) {
         Ok(value) => value,
-        Err(_) => data_uri_from_bytes(
-            "text/plain",
-            format!("Resource could not be embedded: {src}").as_bytes(),
-        ),
+        Err(_) if can_fallback_to_browser_url(&decoded) => decoded,
+        Err(_) => embedded_resource_error_data_uri(&decoded),
     }
+}
+
+fn inline_srcset_value(value: &str, base_dir: &Path) -> String {
+    let decoded = decode_entities(value);
+    decoded
+        .split(',')
+        .filter_map(|entry| {
+            let trimmed = entry.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            let mut parts = trimmed.split_whitespace();
+            let url = parts.next()?;
+            let descriptor: Vec<&str> = parts.collect();
+            let embedded = inline_resource_for_attr(url, base_dir);
+            if descriptor.is_empty() {
+                Some(embedded)
+            } else {
+                Some(format!("{embedded} {}", descriptor.join(" ")))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn replace_attr_resources(
@@ -165,6 +280,21 @@ fn replace_attr_resources(
         .into_owned()
 }
 
+fn replace_srcset_resources(
+    input: &str,
+    pattern: &'static str,
+    base_dir: &Path,
+) -> String {
+    regex(pattern)
+        .replace_all(input, |caps: &Captures<'_>| {
+            let value = caps.get(2).map(|m| m.as_str()).unwrap_or_default();
+            let suffix = caps.get(3).map(|m| m.as_str()).unwrap_or_default();
+            let embedded = inline_srcset_value(value, base_dir);
+            format!("{}{}{}", &caps[1], html_escape(&embedded), suffix)
+        })
+        .into_owned()
+}
+
 fn is_fragment_reference(value: &str) -> bool {
     value.trim().starts_with('#')
 }
@@ -176,9 +306,11 @@ fn inline_css_urls(input: &str, base_dir: &Path) -> String {
             if is_fragment_reference(value) {
                 return caps[0].to_string();
             }
-            let embedded = match resource_to_data_uri(value, base_dir) {
+            let decoded = decode_entities(value.trim());
+            let embedded = match resource_to_data_uri(&decoded, base_dir) {
                 Ok(value) => value,
-                Err(_) => embedded_resource_error_data_uri(value),
+                Err(_) if can_fallback_to_browser_url(&decoded) => decoded,
+                Err(_) => embedded_resource_error_data_uri(&decoded),
             };
             format!("url(\"{}\")", html_escape(&embedded))
         })
@@ -189,9 +321,11 @@ fn inline_css_urls(input: &str, base_dir: &Path) -> String {
             if is_fragment_reference(value) {
                 return caps[0].to_string();
             }
-            let embedded = match resource_to_data_uri(value, base_dir) {
+            let decoded = decode_entities(value.trim());
+            let embedded = match resource_to_data_uri(&decoded, base_dir) {
                 Ok(value) => value,
-                Err(_) => embedded_resource_error_data_uri(value),
+                Err(_) if can_fallback_to_browser_url(&decoded) => decoded,
+                Err(_) => embedded_resource_error_data_uri(&decoded),
             };
             format!("url(\"{}\")", html_escape(&embedded))
         })
@@ -202,9 +336,11 @@ fn inline_css_urls(input: &str, base_dir: &Path) -> String {
             if is_fragment_reference(value) {
                 return caps[0].to_string();
             }
-            let embedded = match resource_to_data_uri(value, base_dir) {
+            let decoded = decode_entities(value.trim());
+            let embedded = match resource_to_data_uri(&decoded, base_dir) {
                 Ok(value) => value,
-                Err(_) => embedded_resource_error_data_uri(value),
+                Err(_) if can_fallback_to_browser_url(&decoded) => decoded,
+                Err(_) => embedded_resource_error_data_uri(&decoded),
             };
             format!("url(\"{}\")", html_escape(&embedded))
         })
@@ -221,6 +357,16 @@ pub fn inline_raw_html_resources(raw: &str, base_dir: &Path) -> String {
     let rewritten = replace_attr_resources(
         &rewritten,
         r#"(?is)(\s(?:src|poster)\s*=\s*')([^']*)(')"#,
+        base_dir,
+    );
+    let rewritten = replace_srcset_resources(
+        &rewritten,
+        r#"(?is)(\ssrcset\s*=\s*\")([^\"]*)(\")"#,
+        base_dir,
+    );
+    let rewritten = replace_srcset_resources(
+        &rewritten,
+        r#"(?is)(\ssrcset\s*=\s*')([^']*)(')"#,
         base_dir,
     );
     let rewritten = replace_attr_resources(
@@ -266,6 +412,74 @@ mod tests {
         let output = inline_css_urls(input, &dir);
         assert!(output.contains("data:image/svg+xml;base64,"));
         assert!(!output.contains("url(icon.svg)"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn asset_urls_embed_existing_files_and_preserve_unbacked_or_custom_urls() {
+        let dir = std::env::temp_dir().join(format!(
+            "pagemd-asset-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let img_path = dir.join("my diagram.svg");
+        std::fs::write(
+            &img_path,
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"></svg>",
+        )
+        .unwrap();
+        let encoded = img_path
+            .to_string_lossy()
+            .trim_start_matches('/')
+            .replace(' ', "%20");
+        let url = format!("asset://localhost/{encoded}");
+        let html = format!(r#"<img src="{url}" alt="diagram">"#);
+        let inlined = inline_raw_html_resources(&html, Path::new("."));
+        assert!(
+            inlined.contains("data:image/svg+xml;base64,"),
+            "expected embedded data URI, got: {inlined}"
+        );
+
+        let unbacked = r#"<img src="asset://localhost/virtual/not-on-disk.png?w=400&amp;q=80" alt="virtual">"#;
+        let fallback = inline_raw_html_resources(unbacked, Path::new("."));
+        assert_eq!(fallback, unbacked);
+        assert!(!fallback.contains("data:text/plain"));
+
+        let custom = r#"<img src="lirra-media://photo-1.webp" alt="media">"#;
+        assert_eq!(inline_raw_html_resources(custom, Path::new(".")), custom);
+
+        assert!(can_fallback_to_browser_url(
+            "https://cdn.example.invalid/pic.png?w=800&q=80"
+        ));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn srcset_local_files_are_inlined() {
+        let dir = std::env::temp_dir().join(format!(
+            "pagemd-srcset-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("a.svg"),
+            "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("b.svg"),
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"2\"></svg>",
+        )
+        .unwrap();
+        let html = r#"<img src="a.svg" srcset="a.svg 1x, b.svg 2x">"#;
+        let out = inline_raw_html_resources(html, &dir);
+        assert_eq!(out.matches("data:image/svg+xml;base64,").count(), 3);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

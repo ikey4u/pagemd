@@ -137,7 +137,10 @@ pub fn is_dropped_with_content(name: &str) -> bool {
 fn element_attributes(element: &str) -> &'static [&'static str] {
     match element {
         "a" => &["href", "name"],
-        "img" => &["src", "alt", "width", "height", "loading"],
+        "img" => &[
+            "src", "srcset", "sizes", "alt", "width", "height", "loading",
+            "decoding",
+        ],
         "video" => &[
             "src",
             "poster",
@@ -252,50 +255,124 @@ impl HtmlCleaner {
     }
 }
 
+/// A valid CSS dimension for a media `width` or `height` attribute that is
+/// not a plain HTML integer (`50%`, `320px`, `18rem`, `auto`).
+fn css_dimension_style_value(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    if trimmed.eq_ignore_ascii_case("auto") {
+        return Some("auto".to_string());
+    }
+    let lowered = trimmed.to_ascii_lowercase();
+    for unit in [
+        "vmin", "vmax", "rem", "%", "px", "em", "vw", "vh", "ch", "pt", "cm",
+        "mm", "in",
+    ] {
+        if let Some(num) = lowered.strip_suffix(unit) {
+            let parsed = num.trim().parse::<f32>().ok()?;
+            if parsed.is_finite() && parsed > 0.0 {
+                return Some(format!("{}{unit}", num.trim()));
+            }
+            return None;
+        }
+    }
+    None
+}
+
 /// The attributes of an allowed tag that the set keeps (values decoded and
 /// filtered; `None` for a bare attribute).
+///
+/// On `img` and `video`, HTML `width`/`height` attributes only accept plain
+/// pixel integers in standards mode (`width="50%"` would otherwise render as
+/// `50px`), so unit-bearing CSS lengths are promoted into `style`.
 pub fn safe_attributes(tag: &Tag) -> Vec<(String, Option<String>)> {
-    tag.attributes
-        .iter()
-        .filter_map(|(name, value)| {
-            let allowed = GLOBAL_ATTRIBUTES.contains(&name.as_str())
-                || element_attributes(&tag.name).contains(&name.as_str())
-                || name.starts_with("aria-");
-            if !allowed || name.starts_with("on") {
-                return None;
-            }
-            let Some(value) = value else {
-                return Some((name.clone(), None));
+    let media_dimensions = matches!(tag.name.as_str(), "img" | "video");
+    let mut out: Vec<(String, Option<String>)> = Vec::new();
+    let mut promoted_styles: Vec<(String, String)> = Vec::new();
+    let mut style_slot: Option<usize> = None;
+
+    for (name, value) in &tag.attributes {
+        let allowed = GLOBAL_ATTRIBUTES.contains(&name.as_str())
+            || element_attributes(&tag.name).contains(&name.as_str())
+            || name.starts_with("aria-");
+        if !allowed || name.starts_with("on") {
+            continue;
+        }
+        let Some(value) = value else {
+            out.push((name.clone(), None));
+            continue;
+        };
+        let value = decode_entities(value);
+        if URL_ATTRIBUTES.contains(&name.as_str()) {
+            let addresses: Vec<&str> = if name == "srcset" {
+                value
+                    .split(',')
+                    .map(|part| part.split_whitespace().next().unwrap_or(""))
+                    .collect()
+            } else {
+                vec![value.as_str()]
             };
-            let value = decode_entities(value);
-            if URL_ATTRIBUTES.contains(&name.as_str()) {
-                let addresses: Vec<&str> = if name == "srcset" {
-                    value
-                        .split(',')
-                        .map(|part| {
-                            part.split_whitespace().next().unwrap_or("")
-                        })
-                        .collect()
+            let images = matches!(name.as_str(), "src" | "srcset" | "poster")
+                && matches!(tag.name.as_str(), "img" | "source" | "video");
+            if addresses.iter().any(|address| !safe_url(address, images)) {
+                continue;
+            }
+        }
+        if media_dimensions && matches!(name.as_str(), "width" | "height") {
+            let trimmed = value.trim();
+            if !trimmed.is_empty()
+                && trimmed.chars().all(|c| c.is_ascii_digit())
+            {
+                out.push((name.clone(), Some(trimmed.to_string())));
+                continue;
+            }
+            if let Some(css_len) = css_dimension_style_value(trimmed) {
+                if style_slot.is_none() {
+                    style_slot = Some(out.len());
+                    out.push(("style".to_string(), None));
+                }
+                promoted_styles.push((name.clone(), css_len));
+            }
+            continue;
+        }
+        if name == "style" {
+            if let Some(filtered) = filter_style(&value) {
+                if let Some(slot) = style_slot {
+                    out[slot].1 = Some(filtered);
                 } else {
-                    vec![value.as_str()]
-                };
-                let images =
-                    matches!(name.as_str(), "src" | "srcset" | "poster")
-                        && matches!(
-                            tag.name.as_str(),
-                            "img" | "source" | "video"
-                        );
-                if addresses.iter().any(|address| !safe_url(address, images)) {
-                    return None;
+                    style_slot = Some(out.len());
+                    out.push(("style".to_string(), Some(filtered)));
                 }
             }
-            if name == "style" {
-                return filter_style(&value)
-                    .map(|style| (name.clone(), Some(style)));
+            continue;
+        }
+        out.push((name.clone(), Some(value)));
+    }
+
+    if let Some(slot) = style_slot {
+        let existing = out[slot].1.take();
+        let mut combined: Vec<String> = Vec::new();
+        for (prop, val) in promoted_styles {
+            let overridden = existing
+                .as_deref()
+                .is_some_and(|s| style_property(s, &prop).is_some());
+            if !overridden {
+                combined.push(format!("{prop}:{val}"));
             }
-            Some((name.clone(), Some(value)))
-        })
-        .collect()
+        }
+        if let Some(existing) = existing {
+            combined.push(existing);
+        }
+        if combined.is_empty() {
+            out.remove(slot);
+        } else {
+            out[slot].1 = Some(combined.join(";"));
+        }
+    }
+
+    out
 }
 
 /// Whether an address may be followed or shown: no script, no data but an
@@ -315,6 +392,7 @@ pub fn safe_url(address: &str, image: bool) -> bool {
     }
     match &compact[..colon] {
         "http" | "https" | "mailto" | "tel" | "asset" | "lirra-media" => true,
+        "blob" => image,
         "data" => image && compact.starts_with("data:image/"),
         _ => false,
     }
@@ -838,6 +916,20 @@ mod tests {
                 r#"<div style="display:flex;gap:8px;position:fixed">x</div>"#
             ),
             r#"<div style="display:flex;gap:8px">x</div>"#
+        );
+        assert_eq!(
+            clean(r#"<img src="x.png" width="50%" alt="Half">"#),
+            r#"<img src="x.png" style="width:50%" alt="Half">"#
+        );
+        assert_eq!(
+            clean(
+                r#"<img src="x.png" width="50%" style="border-radius:8px" srcset="x.png 1x, x@2x.png 2x">"#
+            ),
+            r#"<img src="x.png" style="width:50%;border-radius:8px" srcset="x.png 1x, x@2x.png 2x">"#
+        );
+        assert_eq!(
+            clean(r#"<img src="x.png" width="50%" style="width:240px">"#),
+            r#"<img src="x.png" style="width:240px">"#
         );
     }
 
