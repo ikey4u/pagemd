@@ -19,6 +19,32 @@ fn main() {
     prepare_mermaid_browser();
 }
 
+fn fetch_or_read(label: &str, url: &str) -> Vec<u8> {
+    if Path::new(url).is_file() {
+        return fs::read(url).unwrap_or_else(|err| {
+            eprintln!("error: failed to read {label} from {url}: {err}");
+            process::exit(1);
+        });
+    }
+    let mut last_err = String::new();
+    for attempt in 1..=3 {
+        match reqwest::blocking::get(url)
+            .and_then(|response| response.error_for_status())
+            .and_then(|response| response.bytes())
+        {
+            Ok(bytes) => return bytes.to_vec(),
+            Err(err) => {
+                last_err = err.to_string();
+                if attempt < 3 {
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                }
+            }
+        }
+    }
+    eprintln!("error: failed to fetch {label} from {url}: {last_err}");
+    process::exit(1);
+}
+
 fn prepare_diagram_tailwind_browser() {
     println!("cargo:rerun-if-env-changed=PAGEMD_TAILWIND_BROWSER_URL");
     let out_dir = env::var("OUT_DIR").expect("OUT_DIR");
@@ -26,17 +52,12 @@ fn prepare_diagram_tailwind_browser() {
     let url = env::var("PAGEMD_TAILWIND_BROWSER_URL")
         .unwrap_or_else(|_| DIAGRAM_TAILWIND_BROWSER_URL.to_string());
 
-    let bytes = reqwest::blocking::get(&url)
-        .and_then(|response| response.error_for_status())
-        .and_then(|response| response.bytes())
-        .unwrap_or_else(|err| {
-            eprintln!(
-                "error: failed to fetch @tailwindcss/browser@{TAILWINDCSS_BROWSER_VERSION} from {url}: {err}"
-            );
-            process::exit(1);
-        });
+    let bytes = fetch_or_read(
+        &format!("@tailwindcss/browser@{TAILWINDCSS_BROWSER_VERSION}"),
+        &url,
+    );
 
-    fs::write(&out_path, bytes.as_ref()).unwrap_or_else(|err| {
+    fs::write(&out_path, &bytes).unwrap_or_else(|err| {
         eprintln!(
             "error: failed to write Tailwind browser runtime to {}: {err}",
             out_path.display()
@@ -52,15 +73,9 @@ fn prepare_mermaid_browser() {
     let url = env::var("PAGEMD_MERMAID_URL")
         .unwrap_or_else(|_| MERMAID_BROWSER_URL.to_string());
 
-    let bytes = reqwest::blocking::get(&url)
-        .and_then(|response| response.error_for_status())
-        .and_then(|response| response.bytes())
-        .unwrap_or_else(|err| {
-            eprintln!("error: failed to fetch mermaid@{MERMAID_VERSION} from {url}: {err}");
-            process::exit(1);
-        });
+    let bytes = fetch_or_read(&format!("mermaid@{MERMAID_VERSION}"), &url);
 
-    fs::write(&out_path, bytes.as_ref()).unwrap_or_else(|err| {
+    fs::write(&out_path, &bytes).unwrap_or_else(|err| {
         eprintln!(
             "error: failed to write Mermaid browser runtime to {}: {err}",
             out_path.display()
