@@ -10,7 +10,7 @@ use gpui_kit::{
 
 use crate::{
     model::{Block, Kind, Paragraph},
-    paragraph::NativeParagraph,
+    paragraph::{LinkSecondaryClick, NativeParagraph},
     *,
 };
 
@@ -66,6 +66,7 @@ pub struct MarkdownView {
     extensions: MarkdownExtensions,
     openapi_blocks: bool,
     link: Option<LinkClick>,
+    secondary_link: Option<LinkSecondaryClick>,
     image: Option<ImageResolver>,
     reveal: Option<Reveal>,
     code_block_decorator: Option<CodeBlockDecorator>,
@@ -101,6 +102,7 @@ impl MarkdownView {
             extensions: MarkdownExtensions::default(),
             openapi_blocks: true,
             link: None,
+            secondary_link: None,
             image: None,
             reveal: None,
             code_block_decorator: None,
@@ -162,6 +164,16 @@ impl MarkdownView {
             + 'static,
     ) -> Self {
         self.link = Some(Arc::new(callback));
+        self
+    }
+    pub fn on_link_secondary_click(
+        mut self,
+        callback: impl Fn(&SharedString, &MouseDownEvent, &mut Window, &mut App)
+            + Send
+            + Sync
+            + 'static,
+    ) -> Self {
+        self.secondary_link = Some(Arc::new(callback));
         self
     }
     pub fn image_source(
@@ -335,6 +347,7 @@ impl Element for MarkdownView {
             extensions: self.extensions.clone(),
             openapi_blocks: self.openapi_blocks,
             link: self.link.clone(),
+            secondary_link: self.secondary_link.clone(),
             image: self.image.clone(),
             highlights,
             frame,
@@ -544,6 +557,7 @@ struct Blocks {
     extensions: MarkdownExtensions,
     openapi_blocks: bool,
     link: Option<LinkClick>,
+    secondary_link: Option<LinkSecondaryClick>,
     image: Option<ImageResolver>,
     highlights: Vec<RangeHighlight>,
     frame: Rc<std::cell::RefCell<crate::state::Frame>>,
@@ -558,6 +572,7 @@ impl Blocks {
             self.style.clone(),
             self.extensions.clone(),
             self.link.clone(),
+            self.secondary_link.clone(),
             self.image.clone(),
             self.highlights.clone(),
             self.frame.clone(),

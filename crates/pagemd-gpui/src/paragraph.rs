@@ -15,6 +15,9 @@ use crate::{
 type LinkClick = Arc<
     dyn Fn(&SharedString, &ClickEvent, &mut Window, &mut App) + Send + Sync,
 >;
+pub(crate) type LinkSecondaryClick = Arc<
+    dyn Fn(&SharedString, &MouseDownEvent, &mut Window, &mut App) + Send + Sync,
+>;
 
 pub(crate) struct NativeParagraph {
     paragraph: Paragraph,
@@ -22,6 +25,7 @@ pub(crate) struct NativeParagraph {
     style: MarkdownStyle,
     extensions: MarkdownExtensions,
     link: Option<LinkClick>,
+    secondary_link: Option<LinkSecondaryClick>,
     image: Option<crate::view::ImageResolver>,
     highlights: Vec<RangeHighlight>,
     frame: Rc<RefCell<Frame>>,
@@ -36,6 +40,7 @@ impl NativeParagraph {
         style: MarkdownStyle,
         extensions: MarkdownExtensions,
         link: Option<LinkClick>,
+        secondary_link: Option<LinkSecondaryClick>,
         image: Option<crate::view::ImageResolver>,
         highlights: Vec<RangeHighlight>,
         frame: Rc<RefCell<Frame>>,
@@ -47,6 +52,7 @@ impl NativeParagraph {
             style,
             extensions,
             link,
+            secondary_link,
             image,
             highlights,
             frame,
@@ -166,6 +172,7 @@ impl NativeParagraph {
             frame: self.frame.clone(),
             links,
             callback: self.link.clone(),
+            secondary_callback: self.secondary_link.clone(),
             down: Rc::default(),
         }
         .into_any_element();
@@ -585,6 +592,7 @@ struct NativeTextLeaf {
     frame: Rc<RefCell<Frame>>,
     links: Vec<(Range<usize>, SharedString)>,
     callback: Option<LinkClick>,
+    secondary_callback: Option<LinkSecondaryClick>,
     down: Rc<RefCell<Option<MouseDownEvent>>>,
 }
 impl Element for NativeTextLeaf {
@@ -709,13 +717,31 @@ impl Element for NativeTextLeaf {
             );
             let down = self.down.clone();
             let hit = hitbox.clone();
+            let secondary = self.secondary_callback.clone();
+            let secondary_links = self.links.clone();
+            let secondary_layout = layout.clone();
             window.on_mouse_event(
-                move |event: &MouseDownEvent, phase, window, _| {
-                    if phase.bubble()
-                        && event.button == MouseButton::Left
-                        && hit.is_hovered(window)
-                    {
+                move |event: &MouseDownEvent, phase, window, cx| {
+                    if !phase.bubble() || !hit.is_hovered(window) {
+                        return;
+                    }
+                    if event.button == MouseButton::Left {
                         *down.borrow_mut() = Some(event.clone());
+                    } else if event.button == MouseButton::Right {
+                        if let Some(callback) = &secondary {
+                            if let Some(index) = link_at_position(
+                                &secondary_layout,
+                                &secondary_links,
+                                event.position,
+                            ) {
+                                callback(
+                                    &secondary_links[index].1,
+                                    event,
+                                    window,
+                                    cx,
+                                );
+                            }
+                        }
                     }
                 },
             );
