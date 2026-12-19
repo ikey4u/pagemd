@@ -331,6 +331,7 @@ pub fn export_source(
         crate::md::Writing {
             raw_html: opts.raw_html,
             resources: opts.resources,
+            hard_breaks: opts.hard_breaks,
         },
     )
     .context("Failed to render Markdown source")?;

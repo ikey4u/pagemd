@@ -49,6 +49,8 @@ pub enum Resources {
 pub struct Writing {
     pub raw_html: RawHtml,
     pub resources: Resources,
+    /// Render single newlines (`Event::SoftBreak`) as visible `<br>` breaks.
+    pub hard_breaks: bool,
 }
 
 /// `[TOC]` (or `[[TOC]]`, `[[_TOC_]]`) on a line of its own: the document's

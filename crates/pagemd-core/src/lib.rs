@@ -118,6 +118,9 @@ pub struct RenderOptions {
     /// Typographic quotes, dashes and ellipses in prose (`"a"` → “a”,
     /// `--` → –, `...` → …). Off by default; code keeps its text.
     pub smart_punctuation: bool,
+    /// Render single newlines (`Event::SoftBreak`) as visible `<br>` line breaks
+    /// (GFM / note-editor style). Off by default to follow CommonMark.
+    pub hard_breaks: bool,
     /// HTML written in the Markdown: as written, or only the set every
     /// renderer shows ([`RawHtml::Safe`]: no scripts or event handlers).
     pub raw_html: RawHtml,
@@ -137,6 +140,7 @@ impl Default for RenderOptions {
             base_dir: PathBuf::from("."),
             client_mermaid: false,
             smart_punctuation: false,
+            hard_breaks: false,
             raw_html: RawHtml::default(),
             resources: Resources::default(),
             html: HtmlExportOptions::default(),

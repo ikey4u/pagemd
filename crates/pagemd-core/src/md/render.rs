@@ -1104,20 +1104,35 @@ fn render_parsed_document(
                     }
                 }
                 Event::DisplayMath(math) => {
-                    if paragraph_html.is_some() {
+                    let in_paragraph = paragraph_html.is_some();
+                    if in_paragraph {
                         paragraph_is_plain = false;
                     }
                     let target = current_target(&mut html, &mut paragraph_html);
                     match latex_to_svg(math, true, math_font_size, font_dir) {
                         Ok(svg) => {
-                            target.push_str("<div class=\"math-display\">");
-                            target.push_str(&svg);
-                            target.push_str("</div>\n");
+                            if in_paragraph {
+                                target.push_str("<span class=\"math-display\">");
+                                target.push_str(&svg);
+                                target.push_str("</span>");
+                            } else {
+                                target.push_str("<div class=\"math-display\">");
+                                target.push_str(&svg);
+                                target.push_str("</div>\n");
+                            }
                         }
                         Err(_) => {
-                            target.push_str("<div class=\"math-error\"><code>");
-                            target.push_str(&html_escape(math));
-                            target.push_str("</code></div>\n");
+                            if contains_cjk_text_or_punctuation(math) {
+                                target.push_str(&html_escape(math));
+                            } else if in_paragraph {
+                                target.push_str("<span class=\"math-error\"><code>");
+                                target.push_str(&html_escape(math));
+                                target.push_str("</code></span>");
+                            } else {
+                                target.push_str("<div class=\"math-error\"><code>");
+                                target.push_str(&html_escape(math));
+                                target.push_str("</code></div>\n");
+                            }
                         }
                     }
                 }
@@ -1378,10 +1393,10 @@ fn render_parsed_document(
                         plain.push('\n');
                     }
                     // CommonMark soft breaks collapse to spaces in HTML; inside
-                    // blockquotes consecutive `>` lines are almost always meant
-                    // as visible line breaks (same expectation as GFM breaks).
-                    if blockquote_depth > 0 {
-                        if paragraph_html.is_some() {
+                    // blockquotes (or when `hard_breaks` is enabled for editor
+                    // previews) consecutive lines render as visible `<br>`.
+                    if writing.hard_breaks || blockquote_depth > 0 {
+                        if paragraph_html.is_some() && !writing.hard_breaks {
                             paragraph_is_plain = false;
                         }
                         current_target(&mut html, &mut paragraph_html)

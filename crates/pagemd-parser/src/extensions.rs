@@ -244,13 +244,18 @@ fn internal_details_fence(
     out
 }
 
-fn internal_math_fence(content: &str) -> String {
+fn internal_math_fence(content: &str, indent: &str) -> String {
     let fence = "`".repeat(code_fence_length(&[content]));
-    let mut out = format!("{fence}math\n");
-    out.push_str(content);
-    if !content.ends_with('\n') {
+    let mut out = format!("{indent}{fence}math\n");
+    for line in content.lines() {
+        out.push_str(indent);
+        out.push_str(line);
         out.push('\n');
     }
+    if content.is_empty() {
+        out.push('\n');
+    }
+    out.push_str(indent);
     out.push_str(&fence);
     out.push('\n');
     out
@@ -506,28 +511,51 @@ fn preprocess_body(source: &str) -> String {
         }
 
         let trimmed = lines[i].trim_start();
+        let indent = &lines[i][..lines[i].len() - trimmed.len()];
         if trimmed.starts_with(r"\[") {
             let math_start = trimmed.trim_end();
             if math_start.len() >= 4 && math_start.ends_with(r"\]") {
                 let inner = math_start[2..math_start.len() - 2].trim();
-                if !inner.is_empty() && !inner.contains(r"\]") {
-                    out.push_str(&internal_math_fence(inner));
+                if !inner.is_empty()
+                    && !inner.contains(r"\]")
+                    && looks_like_latex_math(inner, true)
+                {
+                    out.push_str(&internal_math_fence(inner, indent));
                     i += 1;
                     continue;
                 }
-            } else if math_start == r"\[" {
+            } else if !math_start[2..].contains(r"\]") {
                 let start_i = i;
-                i += 1;
                 let mut content = String::new();
-                while i < lines.len() && lines[i].trim() != r"\]" {
+                let first_rest = math_start[2..].trim();
+                if !first_rest.is_empty() {
+                    content.push_str(first_rest);
+                    content.push('\n');
+                }
+                i += 1;
+                let mut found_closing = false;
+                while i < lines.len() {
+                    let line_trimmed = lines[i].trim();
+                    if line_trimmed == r"\]" {
+                        found_closing = true;
+                        break;
+                    }
+                    if let Some(before_close) = line_trimmed.strip_suffix(r"\]") {
+                        let tail = before_close.trim_end();
+                        if !tail.is_empty() {
+                            content.push_str(tail);
+                            content.push('\n');
+                        }
+                        found_closing = true;
+                        break;
+                    }
                     content.push_str(lines[i]);
                     content.push('\n');
                     i += 1;
                 }
-                let found_closing = i < lines.len() && lines[i].trim() == r"\]";
                 if found_closing && !content.trim().is_empty() {
                     i += 1;
-                    out.push_str(&internal_math_fence(content.trim()));
+                    out.push_str(&internal_math_fence(content.trim(), indent));
                     continue;
                 }
                 let end_i = if found_closing { i + 1 } else { i };
@@ -545,23 +573,42 @@ fn preprocess_body(source: &str) -> String {
             if math_start.len() >= 4 && math_start.ends_with("$$") {
                 let inner = math_start[2..math_start.len() - 2].trim();
                 if !inner.is_empty() && !inner.contains("$$") {
-                    out.push_str(&internal_math_fence(inner));
+                    out.push_str(&internal_math_fence(inner, indent));
                     i += 1;
                     continue;
                 }
-            } else if math_start == "$$" {
+            } else if !math_start[2..].contains("$$") {
                 let start_i = i;
-                i += 1;
                 let mut content = String::new();
-                while i < lines.len() && lines[i].trim() != "$$" {
+                let first_rest = math_start[2..].trim();
+                if !first_rest.is_empty() {
+                    content.push_str(first_rest);
+                    content.push('\n');
+                }
+                i += 1;
+                let mut found_closing = false;
+                while i < lines.len() {
+                    let line_trimmed = lines[i].trim();
+                    if line_trimmed == "$$" {
+                        found_closing = true;
+                        break;
+                    }
+                    if let Some(before_close) = line_trimmed.strip_suffix("$$") {
+                        let tail = before_close.trim_end();
+                        if !tail.is_empty() {
+                            content.push_str(tail);
+                            content.push('\n');
+                        }
+                        found_closing = true;
+                        break;
+                    }
                     content.push_str(lines[i]);
                     content.push('\n');
                     i += 1;
                 }
-                let found_closing = i < lines.len() && lines[i].trim() == "$$";
                 if found_closing && !content.trim().is_empty() {
                     i += 1;
-                    out.push_str(&internal_math_fence(content.trim()));
+                    out.push_str(&internal_math_fence(content.trim(), indent));
                     continue;
                 }
                 let end_i = if found_closing { i + 1 } else { i };
@@ -643,8 +690,55 @@ fn find_unescaped_pair(bytes: &[u8], start: usize, second: u8) -> Option<usize> 
     None
 }
 
+/// Heuristic distinguishing genuine LaTeX math inside `\[...\]` / `\(...\)`
+/// from CommonMark-escaped brackets/parens such as `\[1\]`, `\[RFC 2119\]`,
+/// `\[optional\]`, or `\[中文说明\]`.
+fn looks_like_latex_math(inner: &str, is_display: bool) -> bool {
+    let trimmed = inner.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+
+    let bytes = trimmed.as_bytes();
+    let has_latex_cmd = bytes.windows(2).any(|w| {
+        w[0] == b'\\' && (w[1].is_ascii_alphabetic() || matches!(w[1], b'\\' | b',' | b';' | b'!' | b' '))
+    });
+    let has_math_op = trimmed.chars().any(|c| {
+        matches!(
+            c,
+            '^' | '_' | '=' | '+' | '<' | '>' | '{' | '}' | '∑' | '∫' | '≤' | '≥' | '≠' | '×' | '÷' | '±' | '∞' | '→' | '∈' | '∀' | '∃' | '∂' | '∇'
+        ) || ('\u{0391}'..='\u{03C9}').contains(&c)
+    });
+    let has_cjk = trimmed.chars().any(|c| {
+        matches!(
+            c as u32,
+            0x3000..=0x303F | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF
+        )
+    });
+
+    if has_cjk && !has_latex_cmd && !has_math_op {
+        return false;
+    }
+    if has_latex_cmd || has_math_op {
+        return true;
+    }
+    if is_display {
+        // Single-line `\[...\]` without LaTeX commands or math operators is
+        // almost always an escaped Markdown bracket (e.g. `\[1\]`, `\[optional\]`).
+        return false;
+    }
+    // Inline `\(...\)`: allow single-letter variables (`x`, `n`) or simple
+    // arithmetic/function expressions like `n-1`, `O(n)`, `f(x)`, `a/b`.
+    if trimmed.len() == 1 && trimmed.as_bytes()[0].is_ascii_alphabetic() {
+        return true;
+    }
+    trimmed.chars().any(|c| matches!(c, '-' | '*' | '/' | '|' | '(' | ')'))
+        && !trimmed.chars().all(|c| c.is_ascii_digit())
+}
+
 /// Converts LaTeX `\[...\]` and `\(...\)` math delimiters on a single line into
-/// `$$...$$` and `$...$` while leaving inline code spans and escaped backslashes untouched.
+/// `$$...$$` and `$...$` while leaving inline code spans, escaped backslashes,
+/// and CommonMark-escaped brackets untouched.
 fn normalize_inline_latex_delimiters(line: &str) -> String {
     if !line.contains(r"\[") && !line.contains(r"\(") {
         return line.to_owned();
@@ -688,7 +782,7 @@ fn normalize_inline_latex_delimiters(line: &str) -> String {
             if bytes[i + 1] == b'[' {
                 if let Some(close) = find_unescaped_pair(bytes, i + 2, b']') {
                     let inner = line[i + 2..close].trim();
-                    if !inner.is_empty() {
+                    if looks_like_latex_math(inner, true) {
                         out.push_str("$$");
                         out.push_str(inner);
                         out.push_str("$$");
@@ -699,7 +793,7 @@ fn normalize_inline_latex_delimiters(line: &str) -> String {
             } else if bytes[i + 1] == b'(' {
                 if let Some(close) = find_unescaped_pair(bytes, i + 2, b')') {
                     let inner = line[i + 2..close].trim();
-                    if !inner.is_empty() {
+                    if looks_like_latex_math(inner, false) {
                         out.push('$');
                         out.push_str(inner);
                         out.push('$');

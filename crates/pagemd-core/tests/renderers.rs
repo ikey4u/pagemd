@@ -142,3 +142,70 @@ fn html_renderer_renders_dollar_double_dollar_and_latex_bracket_math() {
     assert!(html.contains("<code>\\[x\\]</code>"), "code span escaped: {html}");
     assert!(html.contains("<code>\\(y\\)</code>"), "code span escaped: {html}");
 }
+
+#[test]
+fn escaped_markdown_brackets_are_not_misclassified_as_math() {
+    let source = concat!(
+        "Citation \\[1\\], spec \\[RFC 2119\\], option \\[optional\\], Chinese \\[中文说明\\].\n\n",
+        "Standalone:\n\n",
+        "\\[optional\\]\n",
+    );
+    let html = pagemd_core::render_to_html(
+        source,
+        &pagemd_core::RenderOptions::default(),
+    )
+    .expect("render escaped brackets");
+    assert!(!html.contains("class=\"math-display\""), "html: {html}");
+    assert!(!html.contains("class=\"math-error\""), "html: {html}");
+    assert!(html.contains("[1]"), "html: {html}");
+    assert!(html.contains("[RFC 2119]"), "html: {html}");
+    assert!(html.contains("[optional]"), "html: {html}");
+    assert!(html.contains("[中文说明]"), "html: {html}");
+}
+
+#[test]
+fn multiline_bracket_math_indented_list_and_inline_span_display_math() {
+    let source = concat!(
+        "- Item one:\n",
+        "  \\[ \\sum_{i=1}^{n} i\n",
+        "     = \\frac{n(n+1)}{2} \\]\n",
+        "- Item two\n\n",
+        "Paragraph prefix $$x^2 + 1$$ suffix\n",
+    );
+    let html = pagemd_core::render_to_html(
+        source,
+        &pagemd_core::RenderOptions::default(),
+    )
+    .expect("render indented multiline math");
+    assert!(!html.contains("class=\"math-error\""), "html: {html}");
+    assert_eq!(html.matches("class=\"math-display\"").count(), 2, "html: {html}");
+    assert_eq!(html.matches("<ul>").count(), 1, "list must not split: {html}");
+    assert!(
+        html.contains("<p>Paragraph prefix <span class=\"math-display\">"),
+        "inline display math inside <p> should use <span>: {html}"
+    );
+}
+
+#[test]
+fn hard_breaks_render_single_newlines_as_br() {
+    let source = "First line\nSecond line\n";
+    let default_html = pagemd_core::render_to_html(
+        source,
+        &pagemd_core::RenderOptions::default(),
+    )
+    .expect("default render");
+    assert!(!default_html.contains("<br>"), "default CommonMark soft break: {default_html}");
+
+    let hard_html = pagemd_core::render_to_html(
+        source,
+        &pagemd_core::RenderOptions {
+            hard_breaks: true,
+            ..Default::default()
+        },
+    )
+    .expect("hard_breaks render");
+    assert!(
+        hard_html.contains("First line<br>\nSecond line"),
+        "expected <br> between lines: {hard_html}"
+    );
+}
