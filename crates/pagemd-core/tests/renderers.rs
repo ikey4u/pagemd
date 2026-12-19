@@ -119,3 +119,26 @@ fn smart_punctuation_is_an_opt_in_render_option() {
         "code keeps its text"
     );
 }
+
+#[test]
+fn html_renderer_renders_dollar_double_dollar_and_latex_bracket_math() {
+    let source = concat!(
+        "Inline: $\\sum_{i=1}^{n}i(n-i+1)=\\frac{n(n+1)(n+2)}{6}=\\Theta(n^3)$\n\n",
+        "Bracket display: \\[ \\sum_{i=1}^{n}i(n-i+1)=\\frac{n(n+1)(n+2)}{6}=\\Theta(n^3). \\]\n\n",
+        "Same-line double dollar: $$\\sum_{i=1}^{n} i(n - i + 1) = \\Theta(n^3)$$\n\n",
+        "Escaped thin space and CJK: 总时间是 $O\\!\\big(n^2 \\cdot \\min(n, A)\\big)$，空间是 $O\\!\\big(\\min(n, A)\\big)$。\n\n",
+        "Paren inline: \\(\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}\\)\n\n",
+        "Code span: `\\[x\\]` and `\\(y\\)`.\n",
+    );
+    let html = pagemd_core::render_to_html(
+        source,
+        &pagemd_core::RenderOptions::default(),
+    )
+    .expect("render math markdown");
+    assert!(!html.contains("class=\"math-error\""), "unexpected math-error in: {html}");
+    assert_eq!(html.matches("class=\"math-inline\"").count(), 4, "html: {html}");
+    assert_eq!(html.matches("class=\"math-display\"").count(), 2, "html: {html}");
+    assert!(html.contains("<svg"), "expected rendered SVG math in: {html}");
+    assert!(html.contains("<code>\\[x\\]</code>"), "code span escaped: {html}");
+    assert!(html.contains("<code>\\(y\\)</code>"), "code span escaped: {html}");
+}

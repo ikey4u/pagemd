@@ -506,6 +506,40 @@ fn preprocess_body(source: &str) -> String {
         }
 
         let trimmed = lines[i].trim_start();
+        if trimmed.starts_with(r"\[") {
+            let math_start = trimmed.trim_end();
+            if math_start.len() >= 4 && math_start.ends_with(r"\]") {
+                let inner = math_start[2..math_start.len() - 2].trim();
+                if !inner.is_empty() && !inner.contains(r"\]") {
+                    out.push_str(&internal_math_fence(inner));
+                    i += 1;
+                    continue;
+                }
+            } else if math_start == r"\[" {
+                let start_i = i;
+                i += 1;
+                let mut content = String::new();
+                while i < lines.len() && lines[i].trim() != r"\]" {
+                    content.push_str(lines[i]);
+                    content.push('\n');
+                    i += 1;
+                }
+                let found_closing = i < lines.len() && lines[i].trim() == r"\]";
+                if found_closing && !content.trim().is_empty() {
+                    i += 1;
+                    out.push_str(&internal_math_fence(content.trim()));
+                    continue;
+                }
+                let end_i = if found_closing { i + 1 } else { i };
+                for line in &lines[start_i..end_i] {
+                    out.push_str(line);
+                    out.push('\n');
+                }
+                i = end_i;
+                continue;
+            }
+        }
+
         if trimmed.starts_with("$$") {
             let math_start = trimmed.trim_end();
             if math_start.len() >= 4 && math_start.ends_with("$$") {
@@ -580,9 +614,105 @@ fn preprocess_body(source: &str) -> String {
             }
         }
 
-        out.push_str(lines[i]);
+        out.push_str(&normalize_inline_latex_delimiters(lines[i]));
         out.push('\n');
         i += 1;
+    }
+
+    out
+}
+
+fn is_unescaped_backslash(bytes: &[u8], pos: usize) -> bool {
+    let mut backslashes = 0usize;
+    let mut k = pos;
+    while k > 0 && bytes[k - 1] == b'\\' {
+        backslashes += 1;
+        k -= 1;
+    }
+    backslashes % 2 == 0
+}
+
+fn find_unescaped_pair(bytes: &[u8], start: usize, second: u8) -> Option<usize> {
+    let mut j = start;
+    while j + 1 < bytes.len() {
+        if bytes[j] == b'\\' && bytes[j + 1] == second && is_unescaped_backslash(bytes, j) {
+            return Some(j);
+        }
+        j += 1;
+    }
+    None
+}
+
+/// Converts LaTeX `\[...\]` and `\(...\)` math delimiters on a single line into
+/// `$$...$$` and `$...$` while leaving inline code spans and escaped backslashes untouched.
+fn normalize_inline_latex_delimiters(line: &str) -> String {
+    if !line.contains(r"\[") && !line.contains(r"\(") {
+        return line.to_owned();
+    }
+    let bytes = line.as_bytes();
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        // Skip inline code spans (`...`, ``...``, etc.) verbatim.
+        if bytes[i] == b'`' {
+            let start = i;
+            let mut ticks = 0usize;
+            while i < bytes.len() && bytes[i] == b'`' {
+                ticks += 1;
+                i += 1;
+            }
+            let mut closed = false;
+            while i < bytes.len() {
+                if bytes[i] == b'`' {
+                    let run_start = i;
+                    while i < bytes.len() && bytes[i] == b'`' {
+                        i += 1;
+                    }
+                    if i - run_start == ticks {
+                        closed = true;
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            if !closed {
+                i = start + ticks;
+            }
+            out.push_str(&line[start..i]);
+            continue;
+        }
+
+        if bytes[i] == b'\\' && i + 1 < bytes.len() && is_unescaped_backslash(bytes, i) {
+            if bytes[i + 1] == b'[' {
+                if let Some(close) = find_unescaped_pair(bytes, i + 2, b']') {
+                    let inner = line[i + 2..close].trim();
+                    if !inner.is_empty() {
+                        out.push_str("$$");
+                        out.push_str(inner);
+                        out.push_str("$$");
+                        i = close + 2;
+                        continue;
+                    }
+                }
+            } else if bytes[i + 1] == b'(' {
+                if let Some(close) = find_unescaped_pair(bytes, i + 2, b')') {
+                    let inner = line[i + 2..close].trim();
+                    if !inner.is_empty() {
+                        out.push('$');
+                        out.push_str(inner);
+                        out.push('$');
+                        i = close + 2;
+                        continue;
+                    }
+                }
+            }
+        }
+
+        let ch = line[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
     }
 
     out

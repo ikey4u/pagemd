@@ -431,6 +431,8 @@ pub(crate) fn render_markdown_at_depth(
     footnotes.prepare_parse_unit(&mut parse_source);
 
     let mut parse_options = ParseOptions::gfm();
+    parse_options.constructs.math_flow = true;
+    parse_options.constructs.math_text = true;
     parse_options.constructs.smart_punctuation = smart_punctuation;
     let document = pagemd_parser::parse(&parse_source, &parse_options)?;
     HtmlRenderer.render(
